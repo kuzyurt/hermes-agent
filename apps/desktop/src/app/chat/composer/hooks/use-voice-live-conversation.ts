@@ -7,6 +7,7 @@ import {
   type LiveAuthFallback,
   type LiveEngineMode,
   type LiveHistoryMessage,
+  type LiveTranscriptFragment,
   type VoiceLiveDelegationOptions,
   type VoiceLiveHandlers,
   type VoiceLiveTransport,
@@ -225,6 +226,9 @@ export function useVoiceLiveConversation({
   const floorRef = useRef(initialFloor)
   // Bumped by every delegation: a steer refused after a newer request or a cancel must not resubmit.
   const delegationGenRef = useRef(0)
+  // The last user words a delegation took (`delegationPrompt`'s `delegatedThrough`): a later request
+  // must not repeat them. A new call's fragments are new objects, so it starts clean.
+  const delegatedThroughRef = useRef<LiveTranscriptFragment | null>(null)
   const lastProgressAtRef = useRef(0)
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
@@ -679,7 +683,8 @@ export function useVoiceLiveConversation({
 
         // What the user just said became a Hermes request: its prompt row shows it.
         spokenLines.delegated()
-        const heard = delegationPrompt(context)
+        const owned = delegatedThroughRef.current
+        const heard = delegationPrompt(context, owned)
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: heardPrompt, restatement } = delegationTurn(
           heard,
@@ -691,6 +696,8 @@ export function useVoiceLiveConversation({
         const answering = claimUtterance(utterance, heard.prompt || heardPrompt)
 
         if (answering && (await answering)) {
+          delegatedThroughRef.current = heard.through
+
           return
         }
 
@@ -700,17 +707,21 @@ export function useVoiceLiveConversation({
         // ends the conversation.
         const stopOnly = Boolean(heardPrompt) && isVoiceStopCommand(heardPrompt)
 
+        let reread: null | ReturnType<typeof delegationPrompt> = null
+
         if (stopOnly) {
           await new Promise(resolve => window.setTimeout(resolve, UTTERANCE_SETTLE_MS))
 
           if (sessionRef.current !== session) {
             return
           }
+
+          reread = delegationPrompt(session.contextWindow(), owned)
         }
 
-        const reread = stopOnly ? delegationPrompt(session.contextWindow()) : null
         const voiceContext = `${reread?.context ?? heard.context}${restatement}`
         const prompt = reread ? reread.prompt : heardPrompt
+        delegatedThroughRef.current = (reread ?? heard).through
 
         if (stopOnly && (!prompt || isVoiceStopCommand(prompt))) {
           void end()
